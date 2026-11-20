@@ -2338,7 +2338,7 @@ async def extract_profile_photo_from_pdf(pdf_content: bytes, attachment_id: str,
 # Employer-Safe CV Sanitization
 # ---------------------------------------------------------------------------
 
-FALISHA_EMAIL = "support@falishajobs.com"
+FALISHA_EMAIL = "cv@falishamanpower.com"
 FALISHA_PHONE = "+92 330 3333335"
 FALISHA_WHATSAPP = "+923303333335"
 FALISHA_BANNER_TEXT = (
@@ -2846,7 +2846,7 @@ def _create_cover_page(
                      fontsize=14, color=WHITE, fontname="helv")
     page.insert_text(fitz.Point(30, 63), "EMPLOYER CANDIDATE PACKAGE",
                      fontsize=11, color=(0.75, 0.90, 1.0), fontname="helv")
-    page.insert_text(fitz.Point(30, 82), "www.falishajobs.com  |  support@falishajobs.com  |  +923303333335",
+    page.insert_text(fitz.Point(30, 82), "www.falishajobs.com  |  cv@falishamanpower.com  |  +923303333335",
                      fontsize=8, color=(0.65, 0.82, 0.95), fontname="helv")
     page.insert_text(fitz.Point(30, 97), "Confidential — For Employer Use Only",
                      fontsize=7.5, color=(0.55, 0.78, 0.92), fontname="helv")
