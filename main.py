@@ -1077,8 +1077,8 @@ async def categorize_document(
                 "dob": identity_fields.get("dob") or identity_fields.get("date_of_birth"),
                 "document_number": identity_fields.get("document_number"),
                 "nationality": identity_fields.get("nationality"),
-                "passport_expiry": identity_fields.get("passport_expiry") or identity_fields.get("expiry_date"),
-                "expiry_date": identity_fields.get("expiry_date") or identity_fields.get("passport_expiry"),
+                "passport_expiry": identity_fields.get("passport_expiry"),
+                "expiry_date": identity_fields.get("expiry_date"),
                 "issue_date": identity_fields.get("issue_date"),
                 "place_of_issue": identity_fields.get("place_of_issue")
             }
@@ -1424,6 +1424,37 @@ async def parse_cv_from_url(
         logger.error(f"Parse error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+# The labels the reader may choose from. The portal compares the answer with what the person said they
+# uploaded and refuses the file when they differ, so every type it checks has to be in this list.
+DOCUMENT_LABELS = """   - cv_resume: CV, resume, curriculum vitae. A CV that only mentions an ID card, passport or licence number is still cv_resume
+   - passport: Passport booklet, usually the page with the photo, the word PASSPORT and the lines with <<<
+   - cnic: National identity card, front or back, such as the Pakistani CNIC, NICOP or smart card ("National Identity Card", "Identity Number" 12345-1234567-1). It also shows a photo and an expiry date, but it is NOT a passport
+   - driving_license: Driving licence or driving permit of any country, card or booklet, front or back
+   - police_character_certificate: Police character certificate, police clearance or criminal record certificate. Only when the police or a government office issued it
+   - certificates: Educational certificates, degrees, diplomas, training certificates, character certificates from a school, college or institute, language test results (IELTS), experience or employment certificates and letters
+   - contracts: Employment contracts, offer letters, agreements
+   - medical_reports: Medical test reports, health certificates, fitness certificates, vaccination certificates
+   - photos: Passport photos, ID photos (only a person's picture, not a card or a page)
+   - other_documents: Any other document type, such as a visa, a residence card of another country (iqama, Emirates ID), a company or work card, a domicile or a birth certificate
+
+   Rules for a file that shows more than one paper:
+   - If one of the papers is the photo page of a passport, the category is passport, even when an ID card is next to it or on the next page
+   - If a copy of an ID card lies on a bigger form, letter or certificate, use the category of the bigger paper
+   - Otherwise use the category of the first page"""
+
+
+def keep_passport_expiry_for_passports(category: Optional[str], identity: dict) -> dict:
+    """ID cards and driving licences have an expiry date too. Only a passport (or a CV, which states the
+    passport's own date) may fill passport_expiry; for every other paper the date stays in expiry_date."""
+    expiry = identity.get("expiry_date") or identity.get("passport_expiry")
+    identity["expiry_date"] = expiry
+    if category not in ("passport", "cv_resume"):
+        identity["passport_expiry"] = None
+    elif not identity.get("passport_expiry"):
+        identity["passport_expiry"] = expiry
+    return identity
+
+
 async def categorize_document_with_vision_api(file_content: bytes, file_name: str, is_pdf: bool = True) -> dict:
     """
     Use OpenAI Vision API to read documents directly - much more reliable than text extraction!
@@ -1507,13 +1538,7 @@ async def categorize_document_with_vision_api(file_content: bytes, file_name: st
         prompt = """You are a document classification and identity extraction AI. Analyze the document image(s) and provide:
 
 1. Document category (choose ONE):
-   - cv_resume: CV, resume, curriculum vitae
-   - passport: Passport copy, passport scan
-   - certificates: Educational certificates, degrees, diplomas, training certificates
-   - contracts: Employment contracts, offer letters, agreements
-   - medical_reports: Medical test reports, health certificates, fitness certificates
-   - photos: Passport photos, ID photos
-   - other_documents: Any other document type
+DOCUMENT_LABELS_HERE
 
 2. Confidence score (0.0 to 1.0) for the category classification
 
@@ -1563,7 +1588,7 @@ IMPORTANT: Read the document image(s) carefully and extract ALL visible informat
 - Expiry Date: 09-06-2032
 - Place of Issue: Islamabad
 
-Extract this information even if labels are slightly different."""
+Extract this information even if labels are slightly different.""".replace("DOCUMENT_LABELS_HERE", DOCUMENT_LABELS)
         
         # Call OpenAI Vision API
         from openai import OpenAI
@@ -1613,10 +1638,7 @@ Extract this information even if labels are slightly different."""
         if extracted_identity.get("dob") and not extracted_identity.get("date_of_birth"):
             extracted_identity["date_of_birth"] = extracted_identity["dob"]
         
-        if extracted_identity.get("expiry_date") and not extracted_identity.get("passport_expiry"):
-            extracted_identity["passport_expiry"] = extracted_identity["expiry_date"]
-        
-        parsed_result['extracted_identity'] = extracted_identity
+        parsed_result['extracted_identity'] = keep_passport_expiry_for_passports(parsed_result.get("category"), extracted_identity)
         
         non_null_identity = {k: v for k, v in extracted_identity.items() if v is not None} if extracted_identity else {}
         
@@ -3234,13 +3256,7 @@ async def categorize_document_with_ai_text(text_content: str, file_name: str, mi
 You are a document classification and identity extraction AI. Analyze the following document content and provide:
 
 1. Document category (choose ONE):
-   - cv_resume: CV, resume, curriculum vitae
-   - passport: Passport copy, passport scan
-   - certificates: Educational certificates, degrees, diplomas, training certificates
-   - contracts: Employment contracts, offer letters, agreements
-   - medical_reports: Medical test reports, health certificates, fitness certificates
-   - photos: Passport photos, ID photos
-   - other_documents: Any other document type
+{DOCUMENT_LABELS}
 
 2. Confidence score (0.0 to 1.0) for the category classification
 
@@ -3334,11 +3350,7 @@ The document content is provided above - extract the information even if the for
         if extracted_identity.get("dob") and not extracted_identity.get("date_of_birth"):
             extracted_identity["date_of_birth"] = extracted_identity["dob"]
         
-        # Ensure passport_expiry or expiry_date is set (prefer passport_expiry)
-        if extracted_identity.get("expiry_date") and not extracted_identity.get("passport_expiry"):
-            extracted_identity["passport_expiry"] = extracted_identity["expiry_date"]
-        
-        parsed_result['extracted_identity'] = extracted_identity
+        parsed_result['extracted_identity'] = keep_passport_expiry_for_passports(parsed_result.get("category"), extracted_identity)
         
         non_null_identity = {k: v for k, v in extracted_identity.items() if v is not None} if extracted_identity else {}
         

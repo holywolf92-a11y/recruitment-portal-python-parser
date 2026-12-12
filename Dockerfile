@@ -35,7 +35,7 @@ COPY . .
 # Fail the build (instead of the running service) if the app can't import/start.
 # Dummy secrets are inline so they never persist in the image.
 RUN PYTHON_HMAC_SECRET=build-smoke OPENAI_API_KEY=build-smoke python -c "import main; from fastapi.testclient import TestClient; r = TestClient(main.app).get('/health'); assert r.status_code == 200, r.text; print('BUILD SMOKE OK')" \
-    && python -m unittest tests.test_word_to_pdf tests.test_unreadable_cv tests.test_cv_not_id_paper tests.test_claude_backup \
+    && python -m unittest tests.test_word_to_pdf tests.test_unreadable_cv tests.test_cv_not_id_paper tests.test_document_labels tests.test_claude_backup \
     && pip check
 
 # Expose the port
