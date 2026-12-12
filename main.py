@@ -10,6 +10,7 @@ logger = logging.getLogger("python-parser")
 from fastapi import FastAPI, HTTPException, Header, File, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+import asyncio
 import hmac
 import hashlib
 import os
@@ -31,6 +32,7 @@ from openai_retry import chat_completion_with_retry
 from datetime import datetime
 
 from split_and_categorize import run_split_and_categorize
+from word_to_pdf import WordConversionError, convert_word_to_pdf, detect_word_type
 import json
 import httpx
 import PyPDF2
@@ -1185,6 +1187,31 @@ async def parse_cv(
             error=str(e)
         )
 
+class WordToPdfRequest(BaseModel):
+    file_content: str
+    file_name: str = ""
+
+
+@app.post("/word-to-pdf")
+async def word_to_pdf(
+    request: Request,
+    convert_request: WordToPdfRequest,
+    x_hmac_signature: str = Header(None)
+):
+    """Turn a Word file (.docx or .doc) into a PDF. HMAC authentication, base64 in and out."""
+    if not x_hmac_signature:
+        raise HTTPException(status_code=401, detail="Missing HMAC signature")
+    if not verify_hmac(x_hmac_signature, await request.body()):
+        raise HTTPException(status_code=401, detail="Invalid HMAC signature")
+
+    try:
+        pdf = await asyncio.to_thread(convert_word_to_pdf, base64.b64decode(convert_request.file_content))
+    except WordConversionError as e:
+        logger.warning(f"[WordToPdf] {convert_request.file_name}: {e}")
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"success": True, "file_content": base64.b64encode(pdf).decode("ascii")}
+
+
 def detect_file_type(file_content: bytes) -> str:
     """
     Detect file type from magic bytes (file header signature)
@@ -1268,6 +1295,13 @@ async def parse_cv_from_url(
             response = await client.get(file_url)
             response.raise_for_status()
             file_content = response.content
+
+        # A Word CV is read as a PDF
+        if detect_word_type(file_content):
+            try:
+                file_content = await asyncio.to_thread(convert_word_to_pdf, file_content)
+            except WordConversionError as e:
+                raise HTTPException(status_code=422, detail=f"{e}. Please re-upload as PDF.")
 
         # Detect file type
         file_type = detect_file_type(file_content)

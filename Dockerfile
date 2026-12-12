@@ -1,14 +1,19 @@
 # Using python 3.9 which often has better pre-built wheel support for dlib
-FROM python:3.9-bullseye
+FROM python:3.9-bookworm
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     DEBIAN_FRONTEND=noninteractive
 
-# No apt-get step: Debian bullseye is EOL and its security .debs were moved to
-# archive.debian.org, so `apt-get install` now fails with exit 100. Nothing here
-# needs system packages (all deps ship manylinux wheels; cv2 is not used).
+# LibreOffice turns Word CVs into PDFs (word_to_pdf.py). The fonts stand in for Calibri, Cambria,
+# Arial and Times, and cover Urdu and Arabic. The base image has to stay on a Debian release that
+# still gets updates: on bullseye, apt-get failed because its packages had been moved away.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libreoffice-writer-nogui \
+        fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation fonts-dejavu-core fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/*
 
 # Set working directory
 WORKDIR /app
@@ -30,6 +35,7 @@ COPY . .
 # Fail the build (instead of the running service) if the app can't import/start.
 # Dummy secrets are inline so they never persist in the image.
 RUN PYTHON_HMAC_SECRET=build-smoke OPENAI_API_KEY=build-smoke python -c "import main; from fastapi.testclient import TestClient; r = TestClient(main.app).get('/health'); assert r.status_code == 200, r.text; print('BUILD SMOKE OK')" \
+    && python -m unittest tests.test_word_to_pdf \
     && pip check
 
 # Expose the port
