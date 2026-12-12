@@ -454,7 +454,67 @@ def _extract_identity_from_text(text: str, doc_type: str) -> dict[str, Any]:
     return _normalize_identity(identity)
 
 
+# Many pages only MENTION a CNIC, passport or licence number: CVs, work letters, police
+# certificates. That alone must never turn them into an ID paper, because the profile would
+# then show "passport received" without a passport. The printed wording below is found on real
+# ID papers only; a page that has it is left to the scores in _score_text_document.
+_REAL_ID_PAPER_RE = re.compile(
+    r"P\s?<\s?[A-Z]{3}|[A-Z0-9]<{2,}[A-Z0-9<]{4,}|<{6,}"
+    r"|(?i:islamic\s+republic\s+of\s+pakistan\s+passport|previous\s+passport|tracking\s+number|booklet\s+number"
+    r"|all\s+countries\s+of\s+the\s+world|pass\s+freely\s+without|immigration\s+(?:&|and)\s+passports"
+    r"|registrar\s+general|country\s+of\s+stay|holder'?s?\s+signature|pakistan\s+national\s+identity\s+card)"
+)
+_LICENSE_CARD_RE = re.compile(r"licen[sc]ing\s+authority|this\s+licen[sc]e\s+is\s+property", re.I)
+_LETTER_OR_CERTIFICATE_RE = re.compile(
+    r"to\s+whom(?:\s*so)?(?:\s*ever)?\s+it\s+may\s+concern|\bcertif(?:y|ies|ied)\s+that\b"
+    r"|police\s+(?:character|clearance|record)\s+certificate|certificate\s+of\s+(?:completion|registration|enrolment|supervision|experience)"
+    r"|pleased\s+to\s+offer\s+you|test\s+report\s+form",
+    re.I,
+)
+_CV_TITLE_RE = re.compile(r"curriculum\s+vita|\bbio[\s-]?data\b|\br[eé]sum[eé]\b(?!\s+(?:work|duty))|\beuropass\b", re.I)
+_CV_PAGE_SIGNS = tuple(re.compile(p, re.I) for p in (
+    r"\bobjectives?\b",
+    r"\bexperiences?\b",
+    r"\bskills?\b",
+    r"\beducation(?:al)?\b|\bacademic\b|\bqualifications?\b",
+    r"\breferences?\b",
+    r"\bsummary\b|\babout\s+me\b|\bprofile\b",
+    r"\b(?:employment|work|job|career)\s+history\b|\bemployment\s+record\b",
+    r"\blanguages?\b",
+    r"\bpersonal\s+(?:information|info|details?|data|profile)\b",
+    r"\bresponsibilit(?:y|ies)\b|\bduties\b|\bachievements?\b",
+    r"\bhobb(?:y|ies)\b|\binterests\b",
+    r"\bmarital\s+status\b",
+    r"[a-z0-9._%+-]+@[a-z0-9-]+\.[a-z]|\be-?mail\b",
+))
+_CV_MIN_TEXT = 250
+_CV_MIN_SIGNS = 3
+
+
+def _looks_like_cv_page(text: str) -> bool:
+    """True for a page with clear CV headings that is neither a real ID paper nor a letter or certificate."""
+    if len(text.strip()) < _CV_MIN_TEXT or _REAL_ID_PAPER_RE.search(text) or _LICENSE_CARD_RE.search(text):
+        return False
+    signs = sum(1 for sign in _CV_PAGE_SIGNS if sign.search(text))
+    signs += 2 if _CV_TITLE_RE.search(text) else 0
+    if _LETTER_OR_CERTIFICATE_RE.search(text) and signs < 2 * _CV_MIN_SIGNS:
+        return False
+    return signs >= _CV_MIN_SIGNS
+
+
 def _classify_text_document(text: str) -> tuple[str, float]:
+    text = text or ""
+    category, confidence = _score_text_document(text)
+    if category in {"passport", "cnic", "driving_license", "police_character_certificate", "medical_reports"} and _looks_like_cv_page(text):
+        return "cv_resume", 0.95
+    if category in {"passport", "cnic"} and not _REAL_ID_PAPER_RE.search(text) and (
+        _LETTER_OR_CERTIFICATE_RE.search(text) or _LICENSE_CARD_RE.search(text)
+    ):
+        return _score_text_document(text, check_passport_and_cnic=False)
+    return category, confidence
+
+
+def _score_text_document(text: str, check_passport_and_cnic: bool = True) -> tuple[str, float]:
     lower = (text or "").lower()
     if not lower.strip():
         return "other_documents", 0.0
@@ -520,9 +580,9 @@ def _classify_text_document(text: str) -> tuple[str, float]:
     certificate_score += 2 if "certificate" in lower else 0
     certificate_score += sum(1 for kw in ["training", "completion", "attendance", "course", "workshop", "seminar", "navttc", "experience certificate", "service certificate"] if kw in lower)
 
-    if cnic_score >= 4 and (cnic_score >= passport_score or (has_cnic and not has_mrz and not has_passport_no)):
+    if check_passport_and_cnic and cnic_score >= 4 and (cnic_score >= passport_score or (has_cnic and not has_mrz and not has_passport_no)):
         return "cnic", 0.98
-    if passport_score >= 4:
+    if check_passport_and_cnic and passport_score >= 4:
         return "passport", 0.97
     if driving_score >= 4:
         return "driving_license", 0.95
