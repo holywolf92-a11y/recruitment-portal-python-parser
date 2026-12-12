@@ -30,6 +30,7 @@ if not _load:
 from typing import Optional, Dict, Any, List
 from collections import OrderedDict
 import openai
+from claude_backup import claude_ready
 from openai_retry import chat_completion_with_retry
 from datetime import datetime
 
@@ -999,6 +1000,7 @@ async def health():
         "version": "2.2.0-multi-format-support",
         "timestamp": datetime.utcnow().isoformat(),
         "openai_configured": bool(OPENAI_API_KEY),
+        "claude_backup": claude_ready(),
         "hmac_configured": bool(HMAC_SECRET),
         "photo_jpeg_enabled": True,
         "embedded_image_extraction": True,
