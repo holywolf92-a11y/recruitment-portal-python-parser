@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 PLACEHOLDER_STRINGS = {
     '', 'missing', 'null', 'none', 'nil', 'undefined', 'n/a', 'na', 'not provided',
     'not mentioned', 'not specified', 'not available', '-', '--',
+    # The label of an empty line in the CV, read as if it were the answer
+    'name', 'full name', 'candidate name', 'father name', "father's name", 'father’s name', 'fathers name',
 }
 
 SCALAR_TEXT_FIELDS = (

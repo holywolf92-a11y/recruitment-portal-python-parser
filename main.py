@@ -6,6 +6,8 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger("python-parser")
+# httpx logs every full URL, and ours hold signed links to candidates' documents
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 from fastapi import FastAPI, HTTPException, Header, File, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -674,6 +676,10 @@ def looks_placeholder_cv(parsed_data: dict) -> bool:
 
 async def parse_cv_with_openai(content: str, filename: str) -> dict:
     """Parse CV content using OpenAI"""
+    if len((content or "").strip()) < MIN_CV_TEXT_CHARS:
+        # An empty result sends the file to "Needs Review" in the portal
+        logger.warning(f"[CVParse] No readable text, nothing was sent to the model: {filename}")
+        return {"full_name": None, "experience": [], "education": [], "skills": [], "raw_text": content or "", "raw_text_length": len(content or "")}
     try:
         prompt = build_cv_prompt(content, from_images=False)
 
@@ -1324,16 +1330,19 @@ async def parse_cv_from_url(
                 # Parse with OpenAI (fallback to Vision when text extraction is weak)
                 if len(text_content.strip()) < 200:
                     logger.warning(f"[CVParse] Low text extracted ({len(text_content)} chars). Trying Google Vision OCR...")
-                    google_text = await extract_text_from_scanned_pdf_google_vision(file_content)
+                    google_text = await extract_text_from_scanned_pdf_google_vision(file_content, required=True)
                     if google_text and len(google_text.strip()) > 100:
                         logger.info(f"[CVParse] Google Vision OCR extracted {len(google_text)} chars. Parsing with text model.")
                         parsed_data = await parse_cv_with_openai(google_text, attachment_id or "unknown")
                     else:
                         logger.warning("[CVParse] Google Vision OCR insufficient. Parsing with available text (no OpenAI Vision).")
-                        parsed_data = await parse_cv_with_openai(text_content or google_text or "", attachment_id or "unknown")
+                        available_text = max(text_content, google_text or "", key=lambda s: len(s.strip()))
+                        parsed_data = await parse_cv_with_openai(available_text, attachment_id or "unknown")
                 else:
                     parsed_data = await parse_cv_with_openai(text_content, attachment_id or "unknown")
                     
+            except OcrUnavailable:
+                raise
             except Exception as pdf_error:
                 logger.error(f"[CVParse] PDF extraction failed: {pdf_error}")
                 # Try Google Vision OCR as recovery path
@@ -1358,7 +1367,7 @@ async def parse_cv_from_url(
             
             if GOOGLE_VISION_ENABLED:
                 # Use Google Vision OCR (cheap, ~$1.50/1000 pages)
-                google_text = await _google_vision_ocr_image_bytes(file_content)
+                google_text = await _google_vision_ocr_image_bytes(file_content, required=True)
                 if google_text and len(google_text.strip()) > 50:
                     logger.info(f"[CVParse] Google Vision OCR extracted {len(google_text)} chars from image CV.")
                     parsed_data = await parse_cv_with_openai(google_text, attachment_id or "unknown")
@@ -1649,47 +1658,72 @@ Extract this information even if labels are slightly different."""
             "raw_text": None,
         }
 
-async def _google_vision_annotate_image_bytes(image_bytes: bytes, features: list[dict]) -> dict:
-    """Call Google Cloud Vision annotate on a single in-memory image."""
+class OcrUnavailable(Exception):
+    """Google Vision did not answer. That says nothing about the file, so the CV has to be tried again."""
+
+
+OCR_ATTEMPTS = 3
+OCR_RETRY_WAIT_SECONDS = 2
+# Longest side of a page picture sent to OCR, in pixels. An A4 page at 150 DPI is 1754.
+OCR_MAX_SIDE = 2600
+# With less text than this there is no CV to read. Given an empty page the model makes up a person
+# ("Father Name", passport A12345678), who then becomes a candidate profile.
+MIN_CV_TEXT_CHARS = 50
+
+
+async def _google_vision_annotate_image_bytes(image_bytes: bytes, features: list[dict], required: bool = False) -> dict:
+    """Call Google Cloud Vision annotate on a single in-memory image.
+
+    A failed call returns {}, the same as a picture with nothing on it. With required=True the call is
+    repeated, and raises OcrUnavailable when it keeps failing.
+    """
     if not GOOGLE_VISION_ENABLED:
         return {}
-    try:
-        payload = {
-            "requests": [{
-                "image": {"content": base64.b64encode(image_bytes).decode("utf-8")},
-                "features": features,
-            }]
-        }
-
-        if GOOGLE_APPLICATION_CREDENTIALS_JSON:
-            import google.oauth2.service_account as sa
-            import google.auth.transport.requests as ga_requests
-            creds = sa.Credentials.from_service_account_info(
-                json.loads(GOOGLE_APPLICATION_CREDENTIALS_JSON),
-                scopes=["https://www.googleapis.com/auth/cloud-vision"]
-            )
-            creds.refresh(ga_requests.Request())
-            url = "https://vision.googleapis.com/v1/images:annotate"
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {creds.token}"
+    problem = ""
+    for attempt in range(OCR_ATTEMPTS if required else 1):
+        if attempt:
+            await asyncio.sleep(OCR_RETRY_WAIT_SECONDS * attempt)
+        try:
+            payload = {
+                "requests": [{
+                    "image": {"content": base64.b64encode(image_bytes).decode("utf-8")},
+                    "features": features,
+                }]
             }
-        else:
-            url = f"https://vision.googleapis.com/v1/images:annotate?key={GOOGLE_VISION_API_KEY}"
+
+            url = "https://vision.googleapis.com/v1/images:annotate"
             headers = {"Content-Type": "application/json"}
+            if GOOGLE_APPLICATION_CREDENTIALS_JSON:
+                import google.oauth2.service_account as sa
+                import google.auth.transport.requests as ga_requests
+                creds = sa.Credentials.from_service_account_info(
+                    json.loads(GOOGLE_APPLICATION_CREDENTIALS_JSON),
+                    scopes=["https://www.googleapis.com/auth/cloud-vision"]
+                )
+                creds.refresh(ga_requests.Request())
+                headers["Authorization"] = f"Bearer {creds.token}"
+            else:
+                # In a header, not in the URL: URLs end up in logs
+                headers["X-Goog-Api-Key"] = GOOGLE_VISION_API_KEY
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, content=json.dumps(payload), headers=headers)
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, content=json.dumps(payload), headers=headers)
 
-        if resp.status_code != 200:
-            logger.warning(f"[GoogleVision] HTTP {resp.status_code}: {resp.text[:200]}")
-            return {}
-        return resp.json().get("responses", [{}])[0]
-    except Exception as e:
-        logger.warning(f"[GoogleVision] annotate call failed: {e}")
-        return {}
+            if resp.status_code == 200:
+                result = resp.json().get("responses", [{}])[0]
+                if not result.get("error"):
+                    return result
+                problem = str(result["error"])[:200]
+            else:
+                problem = f"HTTP {resp.status_code}: {resp.text[:200]}"
+        except Exception as e:
+            problem = f"{type(e).__name__} {e}"
+        logger.warning(f"[GoogleVision] annotate call failed: {problem}")
+    if required:
+        raise OcrUnavailable(f"Google Vision could not read the page ({problem})")
+    return {}
 
-async def _google_vision_ocr_image_bytes(image_bytes: bytes) -> str:
+async def _google_vision_ocr_image_bytes(image_bytes: bytes, required: bool = False) -> str:
     """
     Call Google Cloud Vision DOCUMENT_TEXT_DETECTION on a single in-memory image.
     Authenticates using service account JSON (GOOGLE_APPLICATION_CREDENTIALS_JSON env var)
@@ -1698,6 +1732,7 @@ async def _google_vision_ocr_image_bytes(image_bytes: bytes) -> str:
     data = await _google_vision_annotate_image_bytes(
         image_bytes,
         [{"type": "DOCUMENT_TEXT_DETECTION"}],
+        required=required,
     )
     return data.get("fullTextAnnotation", {}).get("text", "") if data else ""
 
@@ -1709,12 +1744,13 @@ async def _google_vision_face_detect_image_bytes(image_bytes: bytes) -> list[dic
     )
     return data.get("faceAnnotations", []) if data else []
 
-async def extract_text_from_scanned_pdf_google_vision(pdf_content: bytes, max_pages: int = 3) -> str:
+async def extract_text_from_scanned_pdf_google_vision(pdf_content: bytes, max_pages: int = 3, required: bool = False) -> str:
     """
     OCR a scanned/image-only PDF using Google Cloud Vision DOCUMENT_TEXT_DETECTION.
     Cost: ~$1.50/1000 pages vs OpenAI Vision ~$15/1000 pages (10x cheaper).
     Requires GOOGLE_APPLICATION_CREDENTIALS_JSON (service account) or GOOGLE_VISION_API_KEY env var.
-    Returns extracted text, or empty string if credentials not configured or call fails.
+    Returns extracted text, or empty string if credentials not configured or call fails
+    (with required=True a call that keeps failing raises OcrUnavailable).
     """
     if not GOOGLE_VISION_ENABLED:
         logger.info("[GoogleVision] No credentials configured, skipping Google Vision OCR")
@@ -1732,12 +1768,13 @@ async def extract_text_from_scanned_pdf_google_vision(pdf_content: bytes, max_pa
 
         for page_num in range(pages_to_scan):
             page = pdf_doc[page_num]
-            # Render at 150 DPI — good enough for OCR, keeps payload small
-            mat = fitz.Matrix(150 / 72, 150 / 72)
-            pix = page.get_pixmap(matrix=mat)
+            # Render at 150 DPI — good enough for OCR, keeps payload small. Some scans have pages
+            # several times A4; at 150 DPI those pictures are so big that the call times out.
+            zoom = min(150 / 72, OCR_MAX_SIDE / max(page.rect.width, page.rect.height, 1))
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
             img_bytes = pix.tobytes("png")
 
-            page_text = await _google_vision_ocr_image_bytes(img_bytes)
+            page_text = await _google_vision_ocr_image_bytes(img_bytes, required=required)
             logger.info(f"[GoogleVision] Page {page_num+1}: extracted {len(page_text)} chars")
             all_text_parts.append(page_text)
 
@@ -1746,6 +1783,8 @@ async def extract_text_from_scanned_pdf_google_vision(pdf_content: bytes, max_pa
         logger.info(f"[GoogleVision] Total extracted: {len(combined)} chars across {pages_to_scan} page(s)")
         return combined
 
+    except OcrUnavailable:
+        raise
     except Exception as e:
         logger.warning(f"[GoogleVision] OCR failed: {e}")
         return ""
