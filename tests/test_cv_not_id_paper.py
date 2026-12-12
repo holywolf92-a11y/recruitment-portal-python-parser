@@ -56,6 +56,15 @@ class CvPagesStayCvs(unittest.TestCase):
         self.assertEqual(category("ALIRAZAHEAVYVEHICLEDRIVER2024\nPassport: AB1234567\nNationality: Pakistani\n" + CV_BODY), "cv_resume")
 
 
+class EuropassHeader(unittest.TestCase):
+    def test_header_page_with_few_headings(self):
+        self.assertEqual(category("""Ali Raza Passport: AB1234567 ID: 3310012345671 Work permit: Pakistani
+            Date of birth: 01/01/2000 Place of birth: Faisalabad, Pakistan Nationality: Pakistani Sex: Male
+            Phone: (+92) 3001234567 (Mobile) Email: someone@example.com Whatsapp Messenger: 03001234567
+            Address: Street 1, 38000, Faisalabad, Pakistan (Home)
+            QUALITY MANAGER - ABC INDUSTRIES, MULTAN - 01/01/2020 - CURRENT"""), "cv_resume")
+
+
 class RealPapersStayWhatTheyAre(unittest.TestCase):
     def test_passport_main_page(self):
         self.assertEqual(category("""ISLAMIC REPUBLIC OF PAKISTAN PASSPORT
@@ -89,6 +98,11 @@ class RealPapersStayWhatTheyAre(unittest.TestCase):
         self.assertEqual(category("""DRIVING LICENSE. TRAFFIC POLICE, PUNJAB. License No. FS-20-1234 Name : ALI RAZA
             S/o W/o D/o: AKRAM Address : CHAK 1 JB CNIC No. : 3310012345671 Date of Birth: 01-Jan-00 Blood Group: B+
             Licensing Authority Issue Date : 01-Jan-22 Expiry Date : 01-Jan-27"""), "driving_license")
+
+    def test_medical_report_is_not_a_passport(self):
+        self.assertNotIn(category("""Wafid GCC Slip No. 123456789 Detailed candidate report Medical center name ABC Centre
+            Date examined 01/01/2026 CANDIDATE INFORMATION First name ALI Passport No AB1234567 Nationality Pakistani
+            Passport issue place Pakistan Date of issue 01/01/2022 National ID 3310012345671"""), {"passport", "cnic"})
 
     def test_work_letter_is_not_a_cnic(self):
         self.assertEqual(category("""ABC Hotel. Experience Certificate. To whom it may concern. This is to certify that

@@ -468,7 +468,8 @@ _LICENSE_CARD_RE = re.compile(r"licen[sc]ing\s+authority|this\s+licen[sc]e\s+is\
 _LETTER_OR_CERTIFICATE_RE = re.compile(
     r"to\s+whom(?:\s*so)?(?:\s*ever)?\s+it\s+may\s+concern|\bcertif(?:y|ies|ied)\s+that\b"
     r"|police\s+(?:character|clearance|record)\s+certificate|certificate\s+of\s+(?:completion|registration|enrolment|supervision|experience)"
-    r"|pleased\s+to\s+offer\s+you|test\s+report\s+form",
+    r"|domicile\s+certificate|certificate\s+of\s+domicile|(?:service|immuni[sz]ation|vaccination)\s+certificate"
+    r"|\bwafid\b|medical\s+cent(?:er|re)\s+name|pleased\s+to\s+offer\s+you|test\s+report\s+form|verification\s+report",
     re.I,
 )
 _CV_TITLE_RE = re.compile(r"curriculum\s+vita|\bbio[\s-]?data\b|\br[eé]sum[eé]\b(?!\s+(?:work|duty))|\beuropass\b", re.I)
@@ -486,6 +487,8 @@ _CV_PAGE_SIGNS = tuple(re.compile(p, re.I) for p in (
     r"\bhobb(?:y|ies)\b|\binterests\b",
     r"\bmarital\s+status\b",
     r"[a-z0-9._%+-]+@[a-z0-9-]+\.[a-z]|\be-?mail\b",
+    r"\((?:mobile|home|work)\)",  # the contact line of a Europass CV
+    r"\bwhatsapp\b|\blinkedin\b",
 ))
 _CV_MIN_TEXT = 250
 _CV_MIN_SIGNS = 3
